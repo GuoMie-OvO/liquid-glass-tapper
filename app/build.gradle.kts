@@ -22,8 +22,8 @@ android {
         applicationId = "com.example.tapper"
         minSdk = 29
         targetSdk = 36
-        versionCode = 32
-        versionName = "1.0.30"
+        versionCode = 46
+        versionName = "1.2.3"
     }
 
     signingConfigs {

@@ -85,6 +85,7 @@ data class TapScript(
     val loopCount: Int = 0,
     val executionMode: ExecutionMode = ExecutionMode.SEQUENTIAL,
     val simultaneousRate: Int = 7,
+    val loopIntervalMs: Long = 0L,
     val actions: List<TapAction> = emptyList(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {
@@ -97,12 +98,18 @@ data class TapScript(
             .put("name", name)
             .put("loopCount", loopCount)
             .put("executionMode", executionMode.name)
-            .put("simultaneousRate", simultaneousRate.coerceIn(1, 20))
+            .put("simultaneousRate", simultaneousRate.coerceIn(1, MAX_SIMULTANEOUS_RATE))
+            .put("loopIntervalMs", loopIntervalMs.coerceIn(0L, MAX_LOOP_INTERVAL_MS))
             .put("actions", actionArray)
             .put("updatedAt", updatedAt)
     }
 
     companion object {
+        const val MAX_SIMULTANEOUS_RATE = 30
+
+        /** 每轮之间的等待上限：60 分钟。 */
+        const val MAX_LOOP_INTERVAL_MS = 3_600_000L
+
         fun defaultScript(): TapScript = TapScript(
             name = "直播点赞",
             loopCount = 0,
@@ -145,7 +152,10 @@ data class TapScript(
                 name = json.optString("name", "未命名脚本"),
                 loopCount = json.optInt("loopCount", 0),
                 executionMode = executionMode,
-                simultaneousRate = json.optInt("simultaneousRate", 7).coerceIn(1, 20),
+                simultaneousRate = json.optInt("simultaneousRate", 7)
+                    .coerceIn(1, MAX_SIMULTANEOUS_RATE),
+                loopIntervalMs = json.optLong("loopIntervalMs", 0L)
+                    .coerceIn(0L, MAX_LOOP_INTERVAL_MS),
                 actions = actions,
                 updatedAt = json.optLong("updatedAt", System.currentTimeMillis())
             )

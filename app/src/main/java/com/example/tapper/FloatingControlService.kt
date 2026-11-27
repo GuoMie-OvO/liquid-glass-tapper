@@ -8,6 +8,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Point
 import android.graphics.Typeface
@@ -20,6 +22,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -28,6 +31,7 @@ import androidx.core.app.ServiceCompat
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+import java.util.Locale
 
 class FloatingControlService : Service() {
     private lateinit var repository: ScriptRepository
@@ -239,7 +243,7 @@ class FloatingControlService : Service() {
         }
         val header = TextView(this).apply {
             text = "连点器 · ${runnerText()}"
-            setTextColor(Color.rgb(20, 28, 35))
+            setTextColor(textPrimary())
             typeface = Typeface.DEFAULT_BOLD
             textSize = 14f
             gravity = Gravity.CENTER_VERTICAL
@@ -255,10 +259,10 @@ class FloatingControlService : Service() {
             }
         )
         headerRow.addView(
-            makeHeaderActionButton("−", "收起到侧边") { collapseControllerToEdge() }
+            makeHeaderActionButton(R.drawable.ic_tapper_minus, "收起到侧边") { collapseControllerToEdge() }
         )
         headerRow.addView(
-            makeHeaderActionButton("×", "关闭悬浮窗", danger = true) { stopSelf() }
+            makeHeaderActionButton(R.drawable.ic_tapper_close, "关闭悬浮窗", danger = true) { stopSelf() }
         )
         root.addView(headerRow, LinearLayout.LayoutParams(276.dp(), 42.dp()))
 
@@ -268,29 +272,28 @@ class FloatingControlService : Service() {
             clipChildren = false
             clipToPadding = false
         }
-        topRow.addView(makeControlButton(runButtonIcon(), runButtonText(), primary = true) { handleRunButton() })
-        topRow.addView(makeControlButton("■", "停止") {
+        topRow.addView(makeControlButton(runButtonIconRes(), runButtonText(), primary = true) { handleRunButton() })
+        topRow.addView(makeControlButton(R.drawable.ic_tapper_stop, "停止") {
             TapperRuntime.service?.stopScript()
             markersVisible = true
             refreshMarkers()
             rebuildController()
         })
-        topRow.addView(makeControlButton("＋", "添加点击点") { addAction(ActionType.TAP) })
-        topRow.addView(makeControlButton("⋯", "更多控制") {
+        topRow.addView(makeControlButton(R.drawable.ic_tapper_add, "添加点击点") { addAction(ActionType.TAP) })
+        topRow.addView(makeControlButton(R.drawable.ic_tapper_more, "更多控制") {
             expanded = !expanded
             rebuildController()
         })
         root.addView(topRow, LinearLayout.LayoutParams(276.dp(), LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        if (!expanded) return
-
+        // 节奏（慢 / 数值 / 快）是这个版本的主功能，不再藏在「更多」后面 —— 展开与否都要能一键调间隔。
         val tip = TextView(this).apply {
             text = if (script.executionMode == ExecutionMode.SIMULTANEOUS) {
                 "同时点击 · 全部点位共用 ${script.simultaneousRate} 次/秒"
             } else {
-                "当前节奏：${currentTimingText()} · 可在脚本编辑页切换快速或秒级间隔"
+                "当前节奏：${currentTimingText()} · 在脚本编辑页可精确调整"
             }
-            setTextColor(Color.rgb(71, 84, 103))
+            setTextColor(textSecondary())
             textSize = 12f
             setPadding(8.dp(), 8.dp(), 8.dp(), 6.dp())
         }
@@ -300,11 +303,10 @@ class FloatingControlService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val slowTiming = usesSlowTiming()
-        intervalRow.addView(makeButton(if (slowTiming) "-1秒" else "-1次") { adjustTiming(-1) })
+        intervalRow.addView(makeButton("慢", description = "间隔变慢") { adjustTiming(-1) })
         intervalRow.addView(TextView(this).apply {
             text = currentTimingText()
-            setTextColor(Color.rgb(16, 24, 40))
+            setTextColor(textStrong())
             typeface = Typeface.DEFAULT_BOLD
             textSize = 14f
             gravity = Gravity.CENTER
@@ -313,13 +315,10 @@ class FloatingControlService : Service() {
         }, LinearLayout.LayoutParams(62.dp(), 48.dp()).apply {
             setMargins(3.dp(), 6.dp(), 3.dp(), 5.dp())
         })
-        intervalRow.addView(makeButton(if (slowTiming) "+1秒" else "+1次") { adjustTiming(1) })
-        intervalRow.addView(makeButton(if (markersVisible) "隐藏点" else "显示点") {
-            markersVisible = !markersVisible
-            refreshMarkers()
-            rebuildController()
-        })
+        intervalRow.addView(makeButton("快", description = "间隔变快") { adjustTiming(1) })
         root.addView(intervalRow)
+
+        if (!expanded) return
 
         val moreRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -328,6 +327,11 @@ class FloatingControlService : Service() {
         val sequentialMode = script.executionMode == ExecutionMode.SEQUENTIAL
         moreRow.addView(makeButton("长按", enabled = sequentialMode) { addAction(ActionType.LONG_PRESS) })
         moreRow.addView(makeButton("滑动", enabled = sequentialMode) { addAction(ActionType.SWIPE) })
+        moreRow.addView(makeButton(if (markersVisible) "隐藏点" else "显示点") {
+            markersVisible = !markersVisible
+            refreshMarkers()
+            rebuildController()
+        })
         moreRow.addView(makeButton("删末点") { deleteLastAction() })
         moreRow.addView(makeButton("保存") {
             saveScript()
@@ -356,9 +360,9 @@ class FloatingControlService : Service() {
         else -> "开始"
     }
 
-    private fun runButtonIcon(): String = when (TapperRuntime.runnerState.value) {
-        RunnerState.RUNNING -> "Ⅱ"
-        else -> "▶"
+    private fun runButtonIconRes(): Int = when (TapperRuntime.runnerState.value) {
+        RunnerState.RUNNING -> R.drawable.ic_tapper_pause
+        else -> R.drawable.ic_tapper_play
     }
 
     private fun handleRunButton() {
@@ -398,7 +402,9 @@ class FloatingControlService : Service() {
         val service = TapperRuntime.service
         var started = false
         if (service == null) {
+            // 之前只弹一句"请先开启无障碍服务"，点完没有任何去处。
             Toast.makeText(this, "请先开启无障碍服务", Toast.LENGTH_SHORT).show()
+            openAccessibilitySettings()
             markersVisible = true
             refreshMarkers()
         } else {
@@ -411,6 +417,13 @@ class FloatingControlService : Service() {
         } else {
             rebuildController()
         }
+    }
+
+    private fun openAccessibilitySettings() {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(intent) }
     }
 
     private fun showRecordingModeConfirmation() {
@@ -488,60 +501,41 @@ class FloatingControlService : Service() {
 
     private fun currentTapRate(): Int {
         if (script.executionMode == ExecutionMode.SIMULTANEOUS) {
-            return script.simultaneousRate.coerceIn(1, 20)
+            return script.simultaneousRate.coerceIn(1, MAX_TIMING_RATE)
         }
-        val delay = script.actions.firstOrNull()?.delayAfterMs ?: 150L
-        return delayToRate(delay)
+        return delayToRate(currentIntervalMs())
     }
 
-    private fun usesSlowTiming(): Boolean {
-        return script.executionMode == ExecutionMode.SEQUENTIAL &&
-            (script.actions.firstOrNull()?.delayAfterMs ?: 0L) >= 1000L
-    }
+    private fun currentIntervalMs(): Long =
+        script.actions.firstOrNull()?.delayAfterMs ?: DEFAULT_INTERVAL_MS
 
     private fun currentTimingText(): String {
         if (script.executionMode == ExecutionMode.SIMULTANEOUS) {
-            return "${script.simultaneousRate.coerceIn(1, 20)}次/秒"
+            return "${script.simultaneousRate.coerceIn(1, MAX_TIMING_RATE)}次/秒"
         }
-        val interval = script.actions.firstOrNull()?.delayAfterMs ?: return "无动作"
-        return if (interval >= 1000L) {
-            val seconds = ((interval + 500L) / 1000L).coerceIn(1L, 3600L)
-            "${seconds}秒/次"
-        } else {
-            "${delayToRate(interval)}次/秒"
-        }
+        if (script.actions.isEmpty()) return "无动作"
+        return intervalLabel(currentIntervalMs())
     }
 
+    /**
+     * 浮窗的 − + 改的是整条脚本的节奏，不是单个动作：
+     * 之前"秒级"分支只改 actions.first()，多动作脚本会各跑各的间隔。
+     */
     private fun adjustTiming(delta: Int) {
-        val primaryAction = script.actions.firstOrNull()
-        if (primaryAction == null) {
+        if (script.actions.isEmpty()) {
             addAction(ActionType.TAP)
             return
         }
 
         script = if (script.executionMode == ExecutionMode.SIMULTANEOUS) {
-            val nextRate = (currentTapRate() + delta).coerceIn(1, 20)
-            script.copy(simultaneousRate = nextRate)
-        } else if (usesSlowTiming()) {
-            val currentSeconds = ((primaryAction.delayAfterMs + 500L) / 1000L).toInt()
-            val nextInterval = (currentSeconds + delta).coerceIn(1, 3600) * 1000L
             script.copy(
-                actions = script.actions.map { action ->
-                    if (action.id == primaryAction.id) action.copy(delayAfterMs = nextInterval) else action
-                }
+                simultaneousRate = (script.simultaneousRate + delta).coerceIn(1, MAX_TIMING_RATE)
             )
         } else {
-            val nextRate = (currentTapRate() + delta).coerceIn(1, 20)
+            val nextInterval = stepIntervalMs(currentIntervalMs(), delta)
             script.copy(
                 actions = script.actions.map { action ->
-                    if (
-                        action.id == primaryAction.id ||
-                        (primaryAction.type == ActionType.TAP && action.type == ActionType.TAP)
-                    ) {
-                        action.copy(delayAfterMs = rateToDelay(nextRate))
-                    } else {
-                        action
-                    }
+                    action.copy(delayAfterMs = nextInterval)
                 }
             )
         }
@@ -647,9 +641,40 @@ class FloatingControlService : Service() {
         }
     }
 
-    private fun delayToRate(delayMs: Long): Int = (1000f / delayMs.coerceAtLeast(1L)).roundToInt().coerceIn(1, 20)
+    private fun delayToRate(delayMs: Long): Int =
+        (1000f / delayMs.coerceAtLeast(1L)).roundToInt().coerceIn(1, MAX_TIMING_RATE)
 
-    private fun rateToDelay(rate: Int): Long = 1000L / rate.coerceIn(1, 20)
+    private fun rateToDelay(rate: Int): Long = 1000L / rate.coerceIn(1, MAX_TIMING_RATE)
+
+    /** 与编辑页一致的步进：100ms / 500ms / 1s，随量级自适应。 */
+    private fun stepIntervalMs(intervalMs: Long, direction: Int): Long {
+        val step = when {
+            intervalMs < 1000L -> 100L
+            intervalMs < 10_000L -> 500L
+            else -> 1_000L
+        }
+        return (intervalMs + direction * step).coerceIn(MIN_INTERVAL_MS, MAX_INTERVAL_MS)
+    }
+
+    private fun intervalLabel(intervalMs: Long): String {
+        val safeInterval = intervalMs.coerceIn(MIN_INTERVAL_MS, MAX_INTERVAL_MS)
+        return if (safeInterval < 1000L) {
+            val rate = 1000f / safeInterval
+            val text = if (rate >= 10f) {
+                String.format(Locale.US, "%.0f", rate)
+            } else {
+                String.format(Locale.US, "%.1f", rate)
+            }
+            "${text}次/秒"
+        } else {
+            val seconds = if (safeInterval % 1000L == 0L) {
+                (safeInterval / 1000L).toString()
+            } else {
+                String.format(Locale.US, "%.1f", safeInterval / 1000f)
+            }
+            "${seconds}秒/次"
+        }
+    }
 
     private fun removeMarkers() {
         markerBindings.forEach { binding ->
@@ -682,9 +707,9 @@ class FloatingControlService : Service() {
             background = liquidGlassBackground(18.dp())
             elevation = 10f
         }
-        controlRow.addView(markerMiniButton("−") { resizeActionMarker(action.id, -4) })
-        controlRow.addView(markerMiniButton("+") { resizeActionMarker(action.id, 4) })
-        controlRow.addView(markerMiniButton("×", danger = true) { deleteAction(action.id) })
+        controlRow.addView(markerMiniButton(R.drawable.ic_tapper_minus) { resizeActionMarker(action.id, -4) })
+        controlRow.addView(markerMiniButton(R.drawable.ic_tapper_add) { resizeActionMarker(action.id, 4) })
+        controlRow.addView(markerMiniButton(R.drawable.ic_tapper_close, danger = true) { deleteAction(action.id) })
         if (controlsVisible) {
             root.addView(controlRow, LinearLayout.LayoutParams(rootWidth, controlHeight))
         }
@@ -1004,21 +1029,25 @@ class FloatingControlService : Service() {
 
     private fun makeButton(
         label: String,
+        description: String? = null,
         primary: Boolean = false,
         enabled: Boolean = true,
         onClick: () -> Unit
     ): TextView {
         return TextView(this).apply {
             text = label
+            if (description != null) {
+                contentDescription = description
+            }
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             includeFontPadding = true
             setTextColor(
                 when {
-                    !enabled -> Color.rgb(152, 162, 179)
+                    !enabled -> textDisabled()
                     primary -> Color.WHITE
-                    else -> Color.rgb(16, 24, 40)
+                    else -> textStrong()
                 }
             )
             background = if (primary) floatingPrimaryButtonBackground() else floatingGlassButtonBackground()
@@ -1039,61 +1068,81 @@ class FloatingControlService : Service() {
         }
     }
 
-    private fun makeHeaderActionButton(
-        icon: String,
+    /**
+     * 悬浮窗图标按钮：用矢量图而不是 "▶ ■ ＋ ⋯ ×" 这类字形。
+     * 字形在不同厂商字体里宽度、基线、粗细都不一样，深色下还会显得脏；
+     * 矢量图 + 统一 tint 才能和整体玻璃外观对齐。
+     */
+    private fun makeIconView(
+        iconRes: Int,
         description: String,
-        danger: Boolean = false,
+        tintColor: Int,
+        widthDp: Int,
+        heightDp: Int,
+        paddingDp: Int,
+        backgroundDrawable: android.graphics.drawable.Drawable,
+        margins: IntArray,
         onClick: () -> Unit
-    ): TextView {
-        return TextView(this).apply {
-            text = icon
+    ): ImageView {
+        return ImageView(this).apply {
+            setImageResource(iconRes)
             contentDescription = description
-            textSize = if (icon == "×") 19f else 18f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            setTextColor(if (danger) Color.rgb(210, 38, 38) else Color.rgb(16, 24, 40))
-            background = if (danger) floatingDangerButtonBackground() else floatingGlassButtonBackground()
-            setPadding(0, 0, 0, if (icon == "−") 2.dp() else 0)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            imageTintList = ColorStateList.valueOf(tintColor)
+            setPadding(paddingDp.dp(), paddingDp.dp(), paddingDp.dp(), paddingDp.dp())
+            background = backgroundDrawable
             applyPressAnimation(onClick)
-            layoutParams = LinearLayout.LayoutParams(36.dp(), 34.dp()).apply {
-                setMargins(2.dp(), 2.dp(), 0, 2.dp())
+            layoutParams = LinearLayout.LayoutParams(widthDp.dp(), heightDp.dp()).apply {
+                setMargins(margins[0].dp(), margins[1].dp(), margins[2].dp(), margins[3].dp())
             }
         }
     }
 
+    private fun makeHeaderActionButton(
+        iconRes: Int,
+        description: String,
+        danger: Boolean = false,
+        onClick: () -> Unit
+    ): ImageView {
+        return makeIconView(
+            iconRes = iconRes,
+            description = description,
+            tintColor = if (danger) dangerText() else textStrong(),
+            widthDp = 36,
+            heightDp = 34,
+            paddingDp = 9,
+            backgroundDrawable = if (danger) floatingDangerButtonBackground() else floatingGlassButtonBackground(),
+            margins = intArrayOf(2, 2, 0, 2),
+            onClick = onClick
+        )
+    }
+
     private fun makeControlButton(
-        icon: String,
+        iconRes: Int,
         description: String,
         primary: Boolean = false,
         danger: Boolean = false,
         onClick: () -> Unit
-    ): TextView {
-        return TextView(this).apply {
-            text = icon
-            contentDescription = description
-            textSize = if (icon == "×") 20f else 17f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            setTextColor(
-                when {
-                    primary -> Color.WHITE
-                    danger -> Color.rgb(210, 38, 38)
-                    else -> Color.rgb(24, 34, 46)
-                }
-            )
-            background = when {
+    ): ImageView {
+        return makeIconView(
+            iconRes = iconRes,
+            description = description,
+            tintColor = when {
+                primary -> Color.WHITE
+                danger -> dangerText()
+                else -> textStrong()
+            },
+            widthDp = 65,
+            heightDp = 44,
+            paddingDp = 12,
+            backgroundDrawable = when {
                 primary -> floatingPrimaryButtonBackground()
                 danger -> floatingDangerButtonBackground()
                 else -> floatingGlassButtonBackground()
-            }
-            setPadding(0, 0, 0, if (icon == "▶") 1.dp() else 0)
-            applyPressAnimation(onClick)
-            layoutParams = LinearLayout.LayoutParams(65.dp(), 44.dp()).apply {
-                setMargins(2.dp(), 6.dp(), 2.dp(), 4.dp())
-            }
-        }
+            },
+            margins = intArrayOf(2, 6, 2, 4),
+            onClick = onClick
+        )
     }
 
     private fun makeFullWidthButton(
@@ -1127,25 +1176,22 @@ class FloatingControlService : Service() {
         )
     }
 
-    private fun markerMiniButton(label: String, danger: Boolean = false, onClick: () -> Unit): TextView {
-        return TextView(this).apply {
-            text = label
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            includeFontPadding = true
-            setTextColor(if (danger) Color.rgb(210, 38, 38) else Color.rgb(16, 24, 40))
-            background = if (danger) {
-                ovalBackground(Color.argb(132, 255, 255, 255))
+    private fun markerMiniButton(iconRes: Int, danger: Boolean = false, onClick: () -> Unit): ImageView {
+        return makeIconView(
+            iconRes = iconRes,
+            description = if (danger) "删除该点位" else "调整点位大小",
+            tintColor = if (danger) dangerText() else textStrong(),
+            widthDp = 32,
+            heightDp = 32,
+            paddingDp = 8,
+            backgroundDrawable = if (danger) {
+                ovalBackground(pillFill())
             } else {
-                roundedBackground(Color.argb(116, 255, 255, 255), 16.dp(), Color.argb(145, 255, 255, 255), 1.dp())
-            }
-            setPadding(0, 0, 0, 1.dp())
-            applyPressAnimation(onClick)
-            layoutParams = LinearLayout.LayoutParams(32.dp(), 32.dp()).apply {
-                setMargins(2.dp(), 2.dp(), 2.dp(), 2.dp())
-            }
-        }
+                roundedBackground(pillFill(), 16.dp(), pillStroke(), 1.dp())
+            },
+            margins = intArrayOf(2, 2, 2, 2),
+            onClick = onClick
+        )
     }
 
     private fun View.applyPressAnimation(onClick: () -> Unit) {
@@ -1232,33 +1278,80 @@ class FloatingControlService : Service() {
         }
     }
 
+    /**
+     * 浮窗运行在独立的 Window 里，拿不到 Compose 的 colorScheme，
+     * 只能自己按 uiMode 选一套配色：之前 41 处颜色全写死，深色模式下面板仍然是白色玻璃。
+     */
+    private val nightMode: Boolean
+        get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    private fun textPrimary(): Int =
+        if (nightMode) Color.rgb(236, 241, 248) else Color.rgb(20, 28, 35)
+
+    private fun textSecondary(): Int =
+        if (nightMode) Color.rgb(166, 178, 194) else Color.rgb(71, 84, 103)
+
+    private fun textStrong(): Int =
+        if (nightMode) Color.rgb(244, 247, 251) else Color.rgb(16, 24, 40)
+
+    private fun textDisabled(): Int =
+        if (nightMode) Color.rgb(108, 118, 132) else Color.rgb(152, 162, 179)
+
+    private fun dangerText(): Int =
+        if (nightMode) Color.rgb(255, 138, 128) else Color.rgb(210, 38, 38)
+
+    private fun pillFill(): Int =
+        if (nightMode) Color.argb(150, 42, 48, 57) else Color.argb(132, 255, 255, 255)
+
+    private fun pillStroke(): Int =
+        if (nightMode) Color.argb(140, 92, 102, 116) else Color.argb(145, 255, 255, 255)
+
     private fun liquidGlassBackground(radius: Int): GradientDrawable {
-        return GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
+        val colors = if (nightMode) {
+            intArrayOf(
+                Color.argb(236, 30, 35, 42),
+                Color.argb(214, 20, 24, 30),
+                Color.argb(230, 26, 31, 38)
+            )
+        } else {
             intArrayOf(
                 Color.argb(238, 255, 255, 255),
                 Color.argb(218, 235, 245, 252),
                 Color.argb(232, 255, 255, 255)
             )
-        ).apply {
+        }
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radius.toFloat()
-            setStroke(1.dp(), Color.argb(150, 190, 204, 217))
+            setStroke(
+                1.dp(),
+                if (nightMode) Color.argb(150, 96, 106, 120) else Color.argb(150, 190, 204, 217)
+            )
         }
     }
 
     private fun floatingGlassButtonBackground(): GradientDrawable {
-        return GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
+        val colors = if (nightMode) {
+            intArrayOf(
+                Color.argb(216, 42, 49, 58),
+                Color.argb(184, 27, 33, 40),
+                Color.argb(206, 38, 45, 54)
+            )
+        } else {
             intArrayOf(
                 Color.argb(224, 255, 255, 255),
                 Color.argb(190, 235, 243, 249),
                 Color.argb(218, 255, 255, 255)
             )
-        ).apply {
+        }
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 18.dp().toFloat()
-            setStroke(1.dp(), Color.argb(150, 198, 208, 218))
+            setStroke(
+                1.dp(),
+                if (nightMode) Color.argb(150, 100, 110, 124) else Color.argb(150, 198, 208, 218)
+            )
         }
     }
 
@@ -1278,9 +1371,12 @@ class FloatingControlService : Service() {
     private fun floatingDangerButtonBackground(): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            setColor(Color.argb(224, 255, 248, 247))
+            setColor(if (nightMode) Color.argb(214, 60, 27, 27) else Color.argb(224, 255, 248, 247))
             cornerRadius = 18.dp().toFloat()
-            setStroke(1.dp(), Color.argb(180, 239, 190, 185))
+            setStroke(
+                1.dp(),
+                if (nightMode) Color.argb(180, 126, 62, 60) else Color.argb(180, 239, 190, 185)
+            )
         }
     }
 
@@ -1310,17 +1406,26 @@ class FloatingControlService : Service() {
     }
 
     private fun glassPillBackground(): GradientDrawable {
-        return GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
+        val colors = if (nightMode) {
+            intArrayOf(
+                Color.argb(206, 40, 47, 56),
+                Color.argb(176, 26, 32, 39),
+                Color.argb(198, 35, 41, 49)
+            )
+        } else {
             intArrayOf(
                 Color.argb(216, 255, 255, 255),
                 Color.argb(184, 236, 244, 250),
                 Color.argb(208, 255, 255, 255)
             )
-        ).apply {
+        }
+        return GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, colors).apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 20.dp().toFloat()
-            setStroke(1.dp(), Color.argb(130, 194, 207, 219))
+            setStroke(
+                1.dp(),
+                if (nightMode) Color.argb(130, 96, 106, 120) else Color.argb(130, 194, 207, 219)
+            )
         }
     }
 
@@ -1372,5 +1477,9 @@ class FloatingControlService : Service() {
         const val EXTRA_SCRIPT_ID = "script_id"
         private const val NOTIFICATION_CHANNEL_ID = "tap_floating_controller"
         private const val NOTIFICATION_ID = 1207
+        private const val DEFAULT_INTERVAL_MS = 200L
+        private const val MIN_INTERVAL_MS = 40L
+        private const val MAX_INTERVAL_MS = 3_600_000L
+        private const val MAX_TIMING_RATE = TapScript.MAX_SIMULTANEOUS_RATE
     }
 }

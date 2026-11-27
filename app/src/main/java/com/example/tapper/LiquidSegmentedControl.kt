@@ -87,7 +87,9 @@ internal fun LiquidSegmentedControl(
         ) == 1
     }
     val isLightTheme = MaterialTheme.colorScheme.background.red > 0.5f
-    val capsule = RoundedCornerShape(50)
+    // 与底栏同一个形状族：超椭圆胶囊，而不是固定 dp 的圆角矩形。
+    val capsule = RoundedCornerShape(UiMetrics.segmentCorner)
+    val indicatorShape = RoundedCornerShape(UiMetrics.segmentIndicatorCorner)
     val containerColor = if (isLightTheme) {
         Color(0xFFF4F7FA).copy(alpha = 0.66f)
     } else {
@@ -96,24 +98,20 @@ internal fun LiquidSegmentedControl(
     val solidSurface = MaterialTheme.colorScheme.surfaceContainerHigh
     val selectedSolidSurface = MaterialTheme.colorScheme.primaryContainer
     val segmentBackdrop = rememberLayerBackdrop()
+    // 单色高光边缘：白→分隔线，两个 stop，不跨色相。
+    // 之前用蓝/青/奶黄三色 gradient 做 rim，视觉上出现彩边，读起来像 AI 生成的原型。
     val glassRimBrush = if (isLightTheme) {
-        Brush.linearGradient(
+        Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.98f),
-                Color(0xFFDDF6FF).copy(alpha = 0.92f),
-                Color(0xFF8CCEFF).copy(alpha = 0.55f),
-                Color.White.copy(alpha = 0.28f),
-                Color(0xFFFFF2D2).copy(alpha = 0.68f)
+                Color.White.copy(alpha = 0.90f),
+                Color(0xFFD0D5DD).copy(alpha = 0.55f)
             )
         )
     } else {
-        Brush.linearGradient(
+        Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.68f),
-                Color(0xFF8ED8FF).copy(alpha = 0.58f),
-                Color(0xFFBCA6FF).copy(alpha = 0.34f),
-                Color.White.copy(alpha = 0.12f),
-                Color(0xFFFFE8B5).copy(alpha = 0.38f)
+                Color.White.copy(alpha = 0.16f),
+                Color(0xFF30333A).copy(alpha = 0.85f)
             )
         )
     }
@@ -129,6 +127,8 @@ internal fun LiquidSegmentedControl(
         val itemWidth = (maxWidth - contentInset * 2) / items.size
         val itemWidthPx = with(density) { itemWidth.toPx() }
         val contentInsetPx = with(density) { contentInset.toPx() }
+        val indicatorHeightPx = with(density) { indicatorHeight.toPx() }
+        val pressSlopPx = with(density) { 4.dp.toPx() }
 
         fun indexAt(x: Float): Int {
             return ((x - contentInsetPx) / itemWidthPx)
@@ -166,6 +166,24 @@ internal fun LiquidSegmentedControl(
                         (targetValue + dragAmount.x / itemWidthPx)
                             .fastCoerceIn(0f, items.lastIndex.toFloat())
                     )
+                },
+                onTap = { size, position ->
+                    val isInside = position.x in 0f..size.width.toFloat() &&
+                        position.y in 0f..size.height.toFloat()
+                    if (isInside) {
+                        val target = indexAt(position.x)
+                        val accepted = latestEnabled.value[target] &&
+                            latestOnSelect.value(target)
+                        animateToValue(
+                            (if (accepted) target else latestSelectedIndex.value).toFloat(),
+                            materialize = false
+                        )
+                        if (accepted) {
+                            hostView.performHapticFeedback(
+                                HapticFeedbackConstants.CLOCK_TICK
+                            )
+                        }
+                    }
                 }
             )
         }
@@ -194,6 +212,16 @@ internal fun LiquidSegmentedControl(
                 onMove = highlight::move,
                 onFinish = highlight::finish
             )
+            // 只有抓住指示器才放大或拖动；点在同一条上的其它选项时，指示器保持原状，
+            // 由 selectable 直接把选中项切过去。
+            motion.connectPressSelector { position ->
+                val left = contentInsetPx + motion.value * itemWidthPx
+                val top = contentInsetPx
+                position.x >= left - pressSlopPx &&
+                    position.x <= left + itemWidthPx + pressSlopPx &&
+                    position.y >= top - pressSlopPx &&
+                    position.y <= top + indicatorHeightPx + pressSlopPx
+            }
         }
 
         Box(
@@ -271,7 +299,7 @@ internal fun LiquidSegmentedControl(
                 .height(indicatorHeight)
                 .drawBackdrop(
                     backdrop = segmentBackdrop,
-                    shape = { capsule },
+                    shape = { indicatorShape },
                     effects = {
                         if (!reduceTransparency) {
                             val progress = motion.pressProgress

@@ -185,6 +185,9 @@ class TapperAccessibilityService : AccessibilityService() {
                 }
             }
             completedLoops += 1
+            if (infinite || completedLoops < script.loopCount) {
+                delay(script.loopIntervalMs)
+            }
         }
     }
 
@@ -221,13 +224,13 @@ class TapperAccessibilityService : AccessibilityService() {
 
     private suspend fun performSimultaneousClick(actions: List<TapAction>, clicksPerSecond: Int) {
         val cycleStartedAt = SystemClock.elapsedRealtime()
-        dispatchSimultaneous(actions)
-        val intervalMs = 1000L / clicksPerSecond.coerceIn(1, 20)
+        val intervalMs = 1000L / clicksPerSecond.coerceIn(1, TapScript.MAX_SIMULTANEOUS_RATE)
+        dispatchSimultaneous(actions, intervalMs)
         val elapsedMs = SystemClock.elapsedRealtime() - cycleStartedAt
         delay((intervalMs - elapsedMs).coerceAtLeast(0L))
     }
 
-    private suspend fun dispatchSimultaneous(actions: List<TapAction>): Boolean {
+    private suspend fun dispatchSimultaneous(actions: List<TapAction>, intervalMs: Long): Boolean {
         if (actions.isEmpty() || actions.any { it.type != ActionType.TAP }) return false
         if (actions.size > GestureDescription.getMaxStrokeCount()) return false
 
@@ -256,7 +259,8 @@ class TapperAccessibilityService : AccessibilityService() {
                 GestureDescription.StrokeDescription(
                     path,
                     0L,
-                    max(40L, action.durationMs)
+                    // A simultaneous tap must finish within its configured period.
+                    max(40L, action.durationMs).coerceAtMost(intervalMs)
                 )
             )
         }

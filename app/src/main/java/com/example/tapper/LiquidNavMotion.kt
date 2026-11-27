@@ -12,8 +12,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.pointer.PointerInputChange
-import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -33,7 +31,8 @@ internal class LiquidNavMotion(
     private val onDragStarted: LiquidNavMotion.(position: Offset) -> Unit,
     private val onDragStopped: LiquidNavMotion.(size: IntSize, position: Offset) -> Unit,
     private val onDragCancelled: LiquidNavMotion.() -> Unit,
-    private val onDrag: LiquidNavMotion.(size: IntSize, dragAmount: Offset) -> Unit
+    private val onDrag: LiquidNavMotion.(size: IntSize, dragAmount: Offset) -> Unit,
+    private val onTap: LiquidNavMotion.(size: IntSize, position: Offset) -> Unit = { _, _ -> }
 ) {
     private val valueAnimationSpec: AnimationSpec<Float> = if (reduceMotion) {
         snap()
@@ -72,6 +71,15 @@ internal class LiquidNavMotion(
     private var onPointerMoved: (Offset) -> Unit = {}
     private var onPointerFinished: () -> Unit = {}
 
+    /**
+     * 按下位置是否落在「液滴/指示器」上。
+     *
+     * 决定"按下的那一刻要不要立刻放大"：抓住液滴 → 立刻压下去；按在别处 → 先不动，
+     * 等手指真的开始拖动时再放大（液滴要鼓着滑过去）。
+     * 默认返回 true，保持单独使用时的原行为；底栏与分段控件会各自传入真实判定。
+     */
+    private var pressSelector: (Offset) -> Boolean = { true }
+
     val value: Float get() = valueAnimation.value
     val targetValue: Float get() = valueAnimation.targetValue
     val pressProgress: Float get() = pressAnimation.value
@@ -80,28 +88,47 @@ internal class LiquidNavMotion(
     val velocity: Float get() = velocityAnimation.value
 
     val modifier: Modifier = Modifier.pointerInput(Unit) {
-        inspectLiquidNavGestures(
-            onDragStart = { down ->
-                onPointerStarted(down.position)
-                onDragStarted(down.position)
-                press()
-            },
-            onDragEnd = { change ->
-                onPointerMoved(change.position)
-                onDragStopped(size, change.position)
-                release()
-                onPointerFinished()
-            },
-            onDragCancel = {
-                onDragCancelled()
-                release()
-                onPointerFinished()
-            },
-            onDrag = { change, dragAmount ->
-                onPointerMoved(change.position)
-                onDrag(size, dragAmount)
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var lastChange = down
+            var completed = false
+            // 「点的那一刻就放大」：手指一落下就 press()，不等位移。
+            // onDragStarted 会先把指示器挪到手指那一格（updateValue(indexAt(position.x))），
+            // 于是视觉上是"啪一下跳到这一格并鼓起来"，而不是"滑过去才鼓"。
+            onPointerStarted(down.position)
+            onDragStarted(down.position)
+            press()
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    lastChange = change
+                    val dragAmount = change.positionChange()
+                    if (dragAmount != Offset.Zero) {
+                        onPointerMoved(change.position)
+                        onDrag(size, dragAmount)
+                        change.consume()
+                    }
+                    if (!change.pressed) {
+                        completed = true
+                        break
+                    }
+                }
+            } finally {
+                if (completed) {
+                    onPointerMoved(lastChange.position)
+                    onDragStopped(size, lastChange.position)
+                    // release() 内部会等位置动画落定再收回放大：拖动时是"放大着滑到站"，
+                    // 点击时是"在原格鼓一下再弹回"。
+                    release()
+                    onPointerFinished()
+                } else {
+                    onDragCancelled()
+                    release()
+                    onPointerFinished()
+                }
             }
-        )
+        }
     }
 
     fun connectPointerEffects(
@@ -112,6 +139,11 @@ internal class LiquidNavMotion(
         onPointerStarted = onStart
         onPointerMoved = onMove
         onPointerFinished = onFinish
+    }
+
+    /** 由使用方按当前布局给出「这一下算不算抓住了液滴」的判定。 */
+    fun connectPressSelector(selector: (Offset) -> Boolean) {
+        pressSelector = selector
     }
 
     fun press() {
@@ -167,40 +199,6 @@ internal class LiquidNavMotion(
             animationScope.launch {
                 velocityAnimation.animateTo(targetVelocity, velocityAnimationSpec)
             }
-        }
-    }
-}
-
-private suspend fun PointerInputScope.inspectLiquidNavGestures(
-    onDragStart: (PointerInputChange) -> Unit,
-    onDragEnd: (PointerInputChange) -> Unit,
-    onDragCancel: () -> Unit,
-    onDrag: (PointerInputChange, Offset) -> Unit
-) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        onDragStart(down)
-        onDrag(down, Offset.Zero)
-
-        var lastChange = down
-        var completed = false
-        try {
-            while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                lastChange = change
-                val dragAmount = change.positionChange()
-                if (dragAmount != Offset.Zero) {
-                    onDrag(change, dragAmount)
-                    change.consume()
-                }
-                if (!change.pressed) {
-                    completed = true
-                    break
-                }
-            }
-        } finally {
-            if (completed) onDragEnd(lastChange) else onDragCancel()
         }
     }
 }

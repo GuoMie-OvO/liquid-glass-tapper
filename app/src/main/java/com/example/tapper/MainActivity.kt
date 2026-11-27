@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -59,6 +60,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -94,6 +96,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -103,7 +106,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -130,12 +136,14 @@ import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sign
 
 private data class LiquidPressInteraction(
@@ -187,16 +195,34 @@ internal object AppearanceSettings {
     }
 }
 
-private object UiMetrics {
+/** 全局视觉 token：圆角阶梯、间距、控件高度。底栏与分段控件也引用同一套。 */
+internal object UiMetrics {
     val screenHorizontalPadding = 20.dp
-    val cardCorner = 26.dp
-    val controlCorner = 18.dp
-    val compactCorner = 14.dp
-    val navCorner = 34.dp
-    val navSliderCorner = 27.dp
+
+    /** 圆角阶梯：卡片 24 → 控件 14 → 小件 10，相邻层级差 ≥ 4dp。 */
+    val cardCorner = 24.dp
+    val controlCorner = 14.dp
+    val compactCorner = 10.dp
+    val cardPadding = 18.dp
+
+    /** 胶囊族只给底栏与其指示器使用。 */
+    val navCorner = 32.dp
+    val navSliderCorner = 26.dp
+
+    /**
+     * 滑动选择器（分段控件）与底栏同族：半径取各自容器高的一半（54/2=27、46/2=23），
+     * 这样它读起来是胶囊，而不是一张方角卡片。
+     */
+    val segmentCorner = 27.dp
+    val segmentIndicatorCorner = 23.dp
+
     val controlHeight = 48.dp
     val iconButtonSize = 48.dp
-    val bottomNavContentInset = 116.dp
+    val bottomNavContentInset = 132.dp
+
+    /** 动作间隔 ± 键步进与合法区间。 */
+    const val MIN_INTERVAL_MS = 40L
+    const val MAX_INTERVAL_MS = 3_600_000L
 }
 
 class MainActivity : ComponentActivity() {
@@ -233,6 +259,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
             TapperTheme(darkTheme = darkTheme) {
+                // 无障碍服务开关在系统设置里，用户切换后本页不会收到回调，
+                // 所以轮询一次状态，回到前台就能看到「2/2 已完成」。
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        delay(1_500L)
+                        if (!accessibilityGranted) refreshState()
+                    }
+                }
                 val scriptBeingEdited = editingScript
                 if (scriptBeingEdited != null) {
                     ScriptEditorScreen(
@@ -380,7 +414,9 @@ private fun TapperTheme(
         onPrimary = Color.White,
         secondary = Color(0xFF0B6B57),
         tertiary = Color(0xFFFF7A45),
-        background = Color(0xFFF5F8FC),
+        // 页面底色比纯白低一档：白卡片压在 #F5F8FC 上只有 1.06:1，卡片的轮廓读不出来。
+        // 换成 #E8EEF6 后与白卡约 1.12:1，配合卡片顶部的 sheen 高光，卡片才会「浮」起来。
+        background = Color(0xFFE8EEF6),
         surface = Color.White,
         surfaceVariant = Color(0xFFF0F3F7),
         surfaceDim = Color(0xFFE9EEF5),
@@ -461,27 +497,27 @@ private val presetInfos = listOf(
     PresetInfo(
         kind = PresetKind.SLOW_TAP,
         title = "慢速点击",
-        summary = "1 个点击点 · 每 3 秒 1 次 · 秒数可修改"
+        summary = "1 个点击点 · 每 3 秒 1 次"
     ),
     PresetInfo(
         kind = PresetKind.SLOW_SWIPE,
         title = "慢速滑动",
-        summary = "1 个滑动动作 · 每 3 秒 1 次 · 秒数可修改"
+        summary = "1 个滑动动作 · 每 3 秒 1 次"
     ),
     PresetInfo(
         kind = PresetKind.SHORT_VIDEO_SWIPE,
         title = "短视频自动上滑",
-        summary = "1 个滑动动作 · 从下往上滑 · 适合连续看视频"
+        summary = "1 个滑动动作 · 适合连续刷视频"
     ),
     PresetInfo(
         kind = PresetKind.PULL_REFRESH,
         title = "列表下拉刷新",
-        summary = "1 个滑动动作 · 从上往下拉 · 适合刷新列表"
+        summary = "1 个滑动动作 · 适合刷新列表"
     ),
     PresetInfo(
         kind = PresetKind.HORIZONTAL_BROWSE,
         title = "横向轮播滑动",
-        summary = "1 个滑动动作 · 从右往左滑 · 适合横向内容"
+        summary = "1 个滑动动作 · 适合横向内容"
     )
 )
 
@@ -546,12 +582,12 @@ private fun tutorialTopics(): List<TutorialTopic> {
         ),
         TutorialTopic(
             title = "慢速执行",
-            summary = "每 3 秒或 4 秒点击、滑动一次",
+            summary = "每 3 秒或每 1.5 秒点击、滑动一次",
             steps = listOf(
                 "进入脚本编辑页，展开需要调整的点击或滑动动作。",
-                "在执行间隔中选择“秒级间隔”。",
-                "使用 −1 秒、+1 秒按钮，或直接输入需要的秒数。",
-                "例如设置为 3，动作会每 3 秒开始一次；点击和滑动都支持。"
+                "在「执行间隔」里直接输入秒数，支持小数，例如 1.5 或 2.5。",
+                "也可以用 −/+ 步进，或用下面一排快选：0.2 秒到 5 秒。",
+                "例如填 3，这项动作每 3 秒触发一次；点击、长按和滑动都支持。"
             )
         ),
         TutorialTopic(
@@ -735,15 +771,31 @@ private fun MainTabsScreen(
     var privacyVisible by remember { mutableStateOf(false) }
     var tutorialTopic by remember { mutableStateOf<TutorialTopic?>(null) }
     val backgroundColor = MaterialTheme.colorScheme.background
+    // 页面底色改成极缓的竖向渐变。原因很实际：底栏是液态玻璃，全靠"背后有东西"才成立；
+    // 之前底色是一块死平的 #E8EEF6，白卡片又全是 255，玻璃后面永远是同一个色，
+    // 于是不管参数怎么调都读成一块塑料板。给底色一点上下明暗差，玻璃才有可折射的层次。
+    val isLightTheme = backgroundColor.luminance() > 0.5f
+    // 底部 28% 是纯色平台：底栏上方那条边缘渐隐带（GlassEdgeFade）用一个固定色把内容化掉，
+    // 如果它落在一段还在变化的渐变上，两者永远差几个色阶，屏幕上就会看见一条横着的浅色板子。
+    // 让渐变提前到底、并在底部保持不变，渐隐带才能真正隐形。
+    val backgroundTop = if (isLightTheme) Color(0xFFF4F8FD) else Color(0xFF0B0C0E)
+    val backgroundBottom = if (isLightTheme) Color(0xFFDCE5F3) else Color(0xFF16191F)
+    val backgroundBrush = Brush.verticalGradient(
+        colorStops = arrayOf(
+            0f to backgroundTop,
+            0.72f to backgroundBottom,
+            1f to backgroundBottom
+        )
+    )
     val backdrop = rememberLayerBackdrop {
-        drawRect(backgroundColor)
+        drawRect(backgroundBrush)
         drawContent()
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(backgroundColor)
+            .background(backgroundBrush)
     ) {
         when {
             privacyVisible -> PrivacyPolicyScreen(onBack = { privacyVisible = false })
@@ -791,6 +843,10 @@ private fun MainTabsScreen(
                 }
 
             }
+
+            // 曾经在这里叠过一条「内容渐隐带」(GlassEdgeFade)：用一个固定底色把接近底栏的内容
+            // 化掉。问题是底色是紧的、卡片投影是渗出来的，两者永远差几个色阶，屏幕上就多出
+            // 一条横着的浅色板子 —— 比硬切更难看。内容直接滑到底栏玻璃底下已经是干净的做法。
 
             LiquidBottomNav(
                 currentPage = pagerState.settledPage,
@@ -845,12 +901,12 @@ private fun HomeScreen(
             onCreate = onCreateScript
         )
 
+        // 这里不再额外加 16dp 横向内边距：外层已经用 screenContentPadding 对齐到 20dp，
+        // 再缩一次会让按钮比上下卡片各窄 4dp，边界看不齐。
         LiquidButton(
             label = "新建脚本",
             leadingIcon = Icons.Filled.Add,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxWidth(),
             onClick = onCreateScript
         )
 
@@ -920,7 +976,7 @@ private fun HomeQuickLaunchCard(
         )
         Text(
             text = if (script == null) {
-                "可设置点击、长按、滑动和秒级执行间隔"
+                "可设置点击、长按、滑动和任意执行间隔"
             } else {
                 "${script.actions.size} 个动作 · ${executionModeText(script.executionMode)} · ${primaryRateText(script)}"
             },
@@ -996,7 +1052,7 @@ private fun PresetCard(
     onUse: () -> Unit
 ) {
     val pressInteraction = rememberLiquidPressInteraction()
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(UiMetrics.cardCorner)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -1036,17 +1092,13 @@ private fun PresetCard(
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
-            Text(
-                text = "使用",
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 12.dp)
-            )
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = "使用${preset.title}",
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier
+                    .padding(start = 12.dp)
+                    .size(22.dp)
             )
         }
     }
@@ -1226,7 +1278,8 @@ private fun SettingsScreen(
             .fillMaxSize()
             .screenContentPadding()
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 104.dp),
+            // 与首页/预设一致：留出底栏高度，否则最后一张卡会被玻璃底栏盖住、点击也被吞掉。
+            .padding(bottom = UiMetrics.bottomNavContentInset),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
@@ -1249,30 +1302,20 @@ private fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Lock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
+                // 不再加前置图标：同一列卡片里只有它带图标，标题会比上下两行右移，看起来像没对齐。
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "隐私政策",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                    Column(modifier = Modifier.padding(start = 10.dp)) {
-                        Text(
-                            text = "隐私政策",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "本地保存 · 无账号 · 无数据上传",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(top = 3.dp)
-                        )
-                    }
+                    Text(
+                        text = "本地保存 · 无账号 · 无数据上传",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 3.dp)
+                    )
                 }
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -1294,27 +1337,20 @@ private fun ThemeSettingsCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Text(
-                text = "◐",
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 23.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.width(22.dp)
+                text = "主题",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
             )
-            Column(modifier = Modifier.padding(start = 10.dp)) {
-                Text(
-                    text = "主题",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "当前：${themePreference.label}",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 3.dp)
-                )
-            }
+            Text(
+                text = "当前：${themePreference.label}",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 3.dp)
+            )
+        }
         }
 
         LiquidSegmentedControl(
@@ -1837,17 +1873,19 @@ private fun IconActionButton(
                 scaleX = pressInteraction.scale
                 scaleY = pressInteraction.scale
             }
+            .then(if (danger) Modifier else Modifier.glassSurface(RoundedCornerShape(UiMetrics.controlCorner), baseAlpha = 0.7f))
             .clickable(
                 interactionSource = pressInteraction.interactionSource,
                 indication = null,
                 onClick = onClick
             ),
         shape = RoundedCornerShape(UiMetrics.controlCorner),
-        color = if (danger) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (danger) MaterialTheme.colorScheme.error.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant
-        )
+        color = if (danger) MaterialTheme.colorScheme.errorContainer else Color.Transparent,
+        border = if (danger) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+        } else {
+            null
+        }
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(
@@ -1943,6 +1981,9 @@ private fun LiquidButton(
         else -> MaterialTheme.colorScheme.outlineVariant
     }
 
+    // 一屏只留一个实心 primary（主 CTA）。次级按钮走玻璃面，避免整页都是实心色块。
+    val glass = enabled && !primary && !danger
+
     Surface(
         modifier = modifier
             .graphicsLayer {
@@ -1950,6 +1991,7 @@ private fun LiquidButton(
                 scaleY = pressInteraction.scale
             }
             .defaultMinSize(minHeight = UiMetrics.controlHeight)
+            .then(if (glass) Modifier.glassSurface(shape, baseAlpha = 0.7f) else Modifier)
             .clickable(
                 enabled = enabled,
                 interactionSource = pressInteraction.interactionSource,
@@ -1957,8 +1999,8 @@ private fun LiquidButton(
                 onClick = onClick
             ),
         shape = shape,
-        color = backgroundColor,
-        border = BorderStroke(1.dp, borderColor)
+        color = if (glass) Color.Transparent else backgroundColor,
+        border = if (glass) null else BorderStroke(1.dp, borderColor)
     ) {
         Row(
             modifier = Modifier
@@ -1983,6 +2025,37 @@ private fun LiquidButton(
     }
 }
 
+/**
+ * 玻璃表面：半透明底 + 顶部高光 + 由亮到暗的单色描边。
+ *
+ * 这里不做真实折射 —— 那需要 backdrop 采样，只有浮在滚动内容之上的元素（底栏、分段控件）
+ * 才付得起这个开销。卡片和按钮用「透一点的底 + 一道顶部高光 + 一道单色边」就足以读成玻璃，
+ * 而且不会像多色渐变描边那样显脏。
+ */
+@Composable
+private fun Modifier.glassSurface(
+    shape: Shape,
+    baseAlpha: Float = 0.82f,
+    sheenScale: Float = 1f
+): Modifier {
+    val scheme = MaterialTheme.colorScheme
+    val isLight = scheme.surface.luminance() > 0.5f
+    val base = scheme.surface.copy(alpha = if (isLight) baseAlpha else baseAlpha * 0.88f)
+    val sheen = listOf(
+        Color.White.copy(alpha = (if (isLight) 0.52f else 0.10f) * sheenScale),
+        Color.White.copy(alpha = (if (isLight) 0.04f else 0.01f) * sheenScale)
+    )
+    val rim = listOf(
+        Color.White.copy(alpha = if (isLight) 0.95f else 0.20f),
+        scheme.outlineVariant.copy(alpha = if (isLight) 0.85f else 0.62f)
+    )
+    return this
+        .clip(shape)
+        .drawBehind { drawRect(base) }
+        .background(Brush.verticalGradient(sheen), shape)
+        .border(BorderStroke(1.dp, Brush.verticalGradient(rim)), shape)
+}
+
 @Composable
 private fun LiquidCard(
     modifier: Modifier = Modifier,
@@ -1992,10 +2065,8 @@ private fun LiquidCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surface, shape)
-            .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shape)
-            .padding(16.dp),
+            .glassSurface(shape)
+            .padding(UiMetrics.cardPadding),
         content = content
     )
 }
@@ -2054,7 +2125,7 @@ private fun CompatibilityCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(text = "品牌兼容设置", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 Text(
-                    text = "${guide.name} · 后台运行与省电设置",
+                    text = "${guide.name} · 后台运行与省电",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 3.dp)
@@ -2130,16 +2201,17 @@ private fun ScriptRow(
                 modifier = Modifier.padding(top = 3.dp)
                 )
             }
-            if (active) StatusPill("当前")
+            if (active) StatusPill("当前", accent = true)
         }
         Spacer(Modifier.height(12.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // 每张脚本卡都放实心 primary 会让首页出现一列蓝按钮，主次关系消失。
+            // 列表里用玻璃面按钮，整页只保留「快速开始」那一颗实心主 CTA。
             LiquidButton(
                 label = "打开浮窗",
-                primary = true,
                 leadingIcon = Icons.Filled.PlayArrow,
                 modifier = Modifier.weight(1f),
                 onClick = onStart
@@ -2210,15 +2282,30 @@ private fun ScriptRow(
     }
 }
 
+/**
+ * 状态胶囊。
+ *
+ * 整页只留一个强调色：默认用中性底，只有真正表达「这是当前选中」时才用 primary 淡底。
+ * 之前所有胶囊都用 secondaryContainer（淡绿），一个屏幕上同时出现蓝 CTA 和绿胶囊，
+ * 读起来像两套主题拼在一起。
+ */
 @Composable
-private fun StatusPill(text: String) {
+private fun StatusPill(text: String, accent: Boolean = false) {
     Surface(
         shape = RoundedCornerShape(UiMetrics.compactCorner),
-        color = MaterialTheme.colorScheme.secondaryContainer
+        color = if (accent) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        }
     ) {
         Text(
             text = text,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            color = if (accent) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -2237,6 +2324,9 @@ private fun ScriptEditorScreen(
     val maxSimultaneousPoints = remember { GestureDescription.getMaxStrokeCount() }
     var name by remember(script.id) { mutableStateOf(script.name) }
     var loopCount by remember(script.id) { mutableStateOf(script.loopCount.toString()) }
+    var loopIntervalSeconds by remember(script.id) {
+        mutableStateOf(if (script.loopIntervalMs <= 0L) "" else secondsText(script.loopIntervalMs))
+    }
     var executionMode by remember(script.id) { mutableStateOf(script.executionMode) }
     var simultaneousRate by remember(script.id) { mutableStateOf(script.simultaneousRate.toString()) }
     var actions by remember(script.id) { mutableStateOf(script.actions) }
@@ -2247,8 +2337,14 @@ private fun ScriptEditorScreen(
     fun editedScript(): TapScript = script.copy(
         name = name.ifBlank { "未命名脚本" },
         loopCount = loopCount.toIntOrNull()?.coerceAtLeast(0) ?: 0,
+        loopIntervalMs = if (loopIntervalSeconds.isBlank()) {
+            0L
+        } else {
+            parseIntervalMs(loopIntervalSeconds, script.loopIntervalMs, minimumMs = 0L)
+        },
         executionMode = executionMode,
-        simultaneousRate = simultaneousRate.toIntOrNull()?.coerceIn(1, 20) ?: script.simultaneousRate,
+        simultaneousRate = simultaneousRate.toIntOrNull()
+            ?.coerceIn(1, TapScript.MAX_SIMULTANEOUS_RATE) ?: script.simultaneousRate,
         actions = actions
     )
 
@@ -2320,6 +2416,18 @@ private fun ScriptEditorScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = loopIntervalSeconds,
+                    onValueChange = { loopIntervalSeconds = filterDecimalInput(it) },
+                    label = { Text("每轮间隔（秒）") },
+                    placeholder = { Text("留空表示不等待") },
+                    supportingText = { Text("每轮动作全部跑完后再等这么久，支持小数") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    shape = RoundedCornerShape(UiMetrics.controlCorner),
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Spacer(Modifier.height(14.dp))
                 Text("执行方式", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                 Spacer(Modifier.height(8.dp))
@@ -2428,8 +2536,11 @@ private fun ScriptEditorScreen(
         LiquidButton(
             label = "保存脚本",
             primary = true,
+            // imePadding：键盘弹出时把主 CTA 顶到键盘上方。之前它被键盘盖住，
+            // 用户填完间隔要按返回键收键盘才点得到「保存脚本」。
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .imePadding()
                 .navigationBarsPadding()
                 .padding(horizontal = UiMetrics.screenHorizontalPadding, vertical = 12.dp)
                 .fillMaxWidth(),
@@ -2480,9 +2591,9 @@ private fun ActionEditor(
         ActionType.SWIPE -> "滑动"
     }
     val position = if (action.type == ActionType.SWIPE) {
-        "起点 ${ratioText(action.startXRatio)}, ${ratioText(action.startYRatio)} → 终点 ${ratioText(action.endXRatio)}, ${ratioText(action.endYRatio)}"
+        "起点 ${percentText(action.startXRatio)}, ${percentText(action.startYRatio)} → 终点 ${percentText(action.endXRatio)}, ${percentText(action.endYRatio)}"
     } else {
-        "位置 ${ratioText(action.startXRatio)}, ${ratioText(action.startYRatio)}"
+        "${percentText(action.startXRatio)}·${percentText(action.startYRatio)}"
     }
     val rate = if (simultaneousMode) "共用脚本频率" else intervalText(action.delayAfterMs)
 
@@ -2629,8 +2740,23 @@ private fun ActionIntervalEditor(
     action: TapAction,
     onChange: (TapAction) -> Unit
 ) {
-    val slowMode = action.delayAfterMs >= 1000L
-    val seconds = ((action.delayAfterMs + 500L) / 1000L).toInt().coerceIn(1, 3600)
+    val intervalMs = action.delayAfterMs
+        .coerceIn(UiMetrics.MIN_INTERVAL_MS, UiMetrics.MAX_INTERVAL_MS)
+    // 保留正在输入的文本，例如 "0" 和 "0."，即使当前值受最小间隔限制。
+    var rawText by remember(action.id) { mutableStateOf(secondsText(intervalMs)) }
+    var submittedInterval by remember(action.id) { mutableLongStateOf(intervalMs) }
+    LaunchedEffect(intervalMs) {
+        if (submittedInterval != intervalMs) {
+            rawText = secondsText(intervalMs)
+            submittedInterval = intervalMs
+        }
+    }
+
+    fun selectInterval(value: Long) {
+        rawText = secondsText(value)
+        submittedInterval = value
+        onChange(action.copy(delayAfterMs = value))
+    }
 
     Text(
         text = "执行间隔",
@@ -2639,75 +2765,92 @@ private fun ActionIntervalEditor(
         color = MaterialTheme.colorScheme.onSurface
     )
     Text(
-        text = "设置这项动作多久执行一次",
+        text = "两次之间的等待，可填小数",
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 13.sp,
         modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
     )
+
     Row(
         modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        TypeButton(
-            label = "快速频率",
-            selected = !slowMode,
-            onClick = { onChange(action.copy(delayAfterMs = rateToDelay(7))) }
+        OutlinedTextField(
+            value = rawText,
+            onValueChange = { raw ->
+                val cleaned = filterDecimalInput(raw)
+                rawText = cleaned
+                submittedInterval = parseIntervalMs(cleaned, intervalMs)
+                onChange(action.copy(delayAfterMs = submittedInterval))
+            },
+            label = { Text("间隔") },
+            suffix = { Text("秒") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            shape = RoundedCornerShape(UiMetrics.controlCorner),
+            modifier = Modifier.weight(1f)
         )
-        TypeButton(
-            label = "秒级间隔",
-            selected = slowMode,
-            onClick = { onChange(action.copy(delayAfterMs = 3000L)) }
-        )
+        StepButton(text = "−") {
+            selectInterval(stepInterval(intervalMs, -1))
+        }
+        StepButton(text = "+") {
+            selectInterval(stepInterval(intervalMs, 1))
+        }
     }
 
     Spacer(Modifier.height(8.dp))
-    if (slowMode) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            LiquidButton(
-                label = "−1 秒",
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        INTERVAL_PRESETS_MS.forEach { preset ->
+            SelectChip(
+                label = presetLabel(preset),
+                selected = absDiff(intervalMs, preset) < 25L,
                 modifier = Modifier.weight(1f),
-                onClick = {
-                    onChange(action.copy(delayAfterMs = (seconds - 1).coerceAtLeast(1) * 1000L))
-                }
-            )
-            NumberField(
-                label = "间隔秒数",
-                value = seconds.toString(),
-                modifier = Modifier.weight(1.15f),
-                onChange = {
-                    val next = it.toIntOrNull()?.coerceIn(1, 3600) ?: seconds
-                    onChange(action.copy(delayAfterMs = next * 1000L))
-                }
-            )
-            LiquidButton(
-                label = "+1 秒",
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    onChange(action.copy(delayAfterMs = (seconds + 1).coerceAtMost(3600) * 1000L))
-                }
+                onClick = { selectInterval(preset) }
             )
         }
-        Text(
-            text = "当前：每 $seconds 秒执行一次",
-            color = MaterialTheme.colorScheme.primary,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(top = 7.dp)
-        )
-    } else {
-        NumberField(
-            label = "频率（次/秒）",
-            value = delayToRate(action.delayAfterMs).toString(),
-            modifier = Modifier.fillMaxWidth(),
-            onChange = {
-                val rate = it.toIntOrNull() ?: delayToRate(action.delayAfterMs)
-                onChange(action.copy(delayAfterMs = rateToDelay(rate)))
+    }
+
+    Text(
+        text = "当前：${intervalText(intervalMs)}",
+        color = MaterialTheme.colorScheme.primary,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(top = 8.dp)
+    )
+}
+
+/** 方形步进键：44dp 命中区，视觉与输入框同高。 */
+@Composable
+private fun StepButton(text: String, onClick: () -> Unit) {
+    val pressInteraction = rememberLiquidPressInteraction()
+    Surface(
+        modifier = Modifier
+            .size(48.dp)
+            .graphicsLayer {
+                scaleX = pressInteraction.scale
+                scaleY = pressInteraction.scale
             }
-        )
+            .clickable(
+                interactionSource = pressInteraction.interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
+        shape = RoundedCornerShape(UiMetrics.controlCorner),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                text = text,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
     }
 }
 
@@ -2716,7 +2859,7 @@ private fun ActionDeleteButton(onClick: () -> Unit) {
     val pressInteraction = rememberLiquidPressInteraction()
     Surface(
         modifier = Modifier
-            .size(40.dp)
+            .size(44.dp)
             .graphicsLayer {
                 scaleX = pressInteraction.scale
                 scaleY = pressInteraction.scale
@@ -2728,7 +2871,7 @@ private fun ActionDeleteButton(onClick: () -> Unit) {
             ),
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, Color(0xFFF2C8C4))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f))
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(
@@ -2748,13 +2891,76 @@ private fun RowScope.TypeButton(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    LiquidButton(
-        label,
-        primary = selected,
+    SelectChip(
+        label = label,
+        selected = selected,
         enabled = enabled,
         modifier = Modifier.weight(1f),
         onClick = onClick
     )
+}
+
+/**
+ * 可选中标签：选中态是"primary 12% 的玻璃底 + primary 文字"，
+ * 不再复用实心主色按钮 —— 一屏只留一个实心 primary（主 CTA）。
+ */
+@Composable
+private fun SelectChip(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val pressInteraction = rememberLiquidPressInteraction(enabled = enabled)
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = pressInteraction.scale
+                scaleY = pressInteraction.scale
+            }
+            .defaultMinSize(minHeight = 44.dp)
+            .clickable(
+                enabled = enabled,
+                interactionSource = pressInteraction.interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
+        shape = RoundedCornerShape(UiMetrics.controlCorner),
+        color = when {
+            !enabled -> colors.surfaceVariant.copy(alpha = 0.5f)
+            selected -> colors.primary.copy(alpha = 0.12f)
+            else -> colors.surface
+        },
+        border = BorderStroke(
+            1.dp,
+            when {
+                !enabled -> colors.outlineVariant.copy(alpha = 0.5f)
+                selected -> colors.primary.copy(alpha = 0.32f)
+                else -> colors.outlineVariant
+            }
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 11.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = when {
+                    !enabled -> colors.onSurfaceVariant.copy(alpha = 0.45f)
+                    selected -> colors.primary
+                    else -> colors.onSurfaceVariant
+                },
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+    }
 }
 
 @Composable
@@ -2775,11 +2981,63 @@ private fun NumberField(
     )
 }
 
+private val INTERVAL_PRESETS_MS = longArrayOf(200L, 500L, 1_000L, 3_000L, 5_000L)
+
+private fun absDiff(a: Long, b: Long): Long = if (a > b) a - b else b - a
+
+/** 毫秒转秒文本，保留可往返解析的精度。 */
+private fun secondsText(intervalMs: Long): String {
+    val wholeSeconds = intervalMs / 1000L
+    val remainderMs = intervalMs % 1000L
+    if (remainderMs == 0L) return wholeSeconds.toString()
+    return "$wholeSeconds.${remainderMs.toString().padStart(3, '0').trimEnd('0')}"
+}
+
+private fun presetLabel(intervalMs: Long): String =
+    if (intervalMs % 1000L == 0L) {
+        "${intervalMs / 1000L}秒"
+    } else {
+        String.format(Locale.US, "%.1f秒", intervalMs / 1000f)
+    }
+
+/** 只保留数字与一个小数点，逗号也当小数点，避免中文输入法打不出句点。 */
+private fun filterDecimalInput(raw: String): String {
+    val builder = StringBuilder()
+    var hasDot = false
+    raw.forEach { char ->
+        when {
+            char.isDigit() -> builder.append(char)
+            (char == '.' || char == ',') && !hasDot -> {
+                hasDot = true
+                builder.append('.')
+            }
+        }
+    }
+    return builder.toString()
+}
+
+/** 允许小数点的秒数输入；空串保留上一次的合法值，避免输入过程被打断。 */
+private fun parseIntervalMs(raw: String, fallbackMs: Long, minimumMs: Long = UiMetrics.MIN_INTERVAL_MS): Long {
+    val seconds = filterDecimalInput(raw).toDoubleOrNull() ?: return fallbackMs
+    return (seconds * 1000).roundToLong().coerceIn(minimumMs, UiMetrics.MAX_INTERVAL_MS)
+}
+
+/** 步进随量级自适应：100ms / 500ms / 1s，尽量让 ± 一次跨过"整数秒"。 */
+private fun stepInterval(intervalMs: Long, direction: Int): Long {
+    val step = when {
+        intervalMs < 1000L -> 100L
+        intervalMs < 10_000L -> 500L
+        else -> 1_000L
+    }
+    return (intervalMs + direction * step)
+        .coerceIn(UiMetrics.MIN_INTERVAL_MS, UiMetrics.MAX_INTERVAL_MS)
+}
+
 private fun loopText(loopCount: Int): String = if (loopCount <= 0) "无限循环" else "循环 $loopCount 次"
 
 private fun primaryRateText(script: TapScript): String {
     if (script.executionMode == ExecutionMode.SIMULTANEOUS) {
-        return "每秒 ${script.simultaneousRate.coerceIn(1, 20)} 次"
+        return "每秒 ${script.simultaneousRate.coerceIn(1, TapScript.MAX_SIMULTANEOUS_RATE)} 次"
     }
     val action = script.actions.firstOrNull()
     return if (action == null) "暂无动作" else intervalText(action.delayAfterMs)
@@ -2790,19 +3048,28 @@ private fun executionModeText(mode: ExecutionMode): String = when (mode) {
     ExecutionMode.SIMULTANEOUS -> "同时点击"
 }
 
-private fun delayToRate(delayMs: Long): Int = (1000f / delayMs.coerceAtLeast(1L)).roundToInt().coerceIn(1, 20)
+private fun delayToRate(delayMs: Long): Int =
+    (1000f / delayMs.coerceAtLeast(1L)).roundToInt().coerceIn(1, 30)
 
-private fun rateToDelay(rate: Int): Long = (1000L / rate.coerceIn(1, 20))
+private fun rateToDelay(rate: Int): Long = (1000L / rate.coerceIn(1, 30))
+
+private fun formatDecimal(value: Float): String =
+    if (value >= 10f) {
+        String.format(Locale.US, "%.0f", value)
+    } else {
+        String.format(Locale.US, "%.1f", value)
+    }
 
 private fun intervalText(intervalMs: Long): String {
-    val safeInterval = intervalMs.coerceAtLeast(1L)
-    if (safeInterval < 1000L) return "每秒 ${delayToRate(safeInterval)} 次"
-    val seconds = if (safeInterval % 1000L == 0L) {
-        (safeInterval / 1000L).toString()
-    } else {
-        String.format(Locale.US, "%.1f", safeInterval / 1000f)
+    val safeInterval = intervalMs.coerceIn(UiMetrics.MIN_INTERVAL_MS, UiMetrics.MAX_INTERVAL_MS)
+    if (safeInterval < 1000L) {
+        return "每秒 ${formatDecimal(1000f / safeInterval)} 次"
     }
-    return "每 $seconds 秒 1 次"
+    return "每 ${secondsText(safeInterval)} 秒 1 次"
 }
 
 private fun ratioText(value: Float): String = String.format(Locale.US, "%.3f", value)
+
+/** 用户可见的位置文案用百分比，不暴露内部比例浮点。 */
+private fun percentText(value: Float): String =
+    "${(value.coerceIn(0f, 1f) * 100f).roundToInt()}%"

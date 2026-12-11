@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">连点器</string>
-    <string name="accessibility_service_name">连点器手势服务</string>
-    <string name="accessibility_service_summary">允许连点器执行你配置的点击、长按和滑动脚本。</string>
-    <string name="accessibility_service_description">连点器需要无障碍服务来执行你主动创建并启动的屏幕点击、长按和滑动脚本。</string>
-</resources>
